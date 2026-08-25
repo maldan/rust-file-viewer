@@ -9,6 +9,9 @@ pub fn draw(ui: &mut Ui, app: &mut App) {
         if ui.menu_item_icon("folder_open", "Open…").clicked() {
             app.request_open_dialog();
         }
+        if ui.menu_item_icon("plus", "Import…").clicked() {
+            app.request_upload_dialog();
+        }
         ui.menu_separator();
         if ui.menu_item_icon("close", "Exit").clicked() {
             app.request_quit();

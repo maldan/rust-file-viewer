@@ -1,6 +1,7 @@
 //! UI layout modules — keep widgets out of `app.rs`.
 
 mod menu_bar;
+mod modals;
 mod nav_table;
 mod nav_tree;
 mod preview_panel;
@@ -40,6 +41,8 @@ pub fn draw(ui: &mut Ui, app: &mut App, viewport: Vec2) {
         _ => {}
     });
     app.dock = dock;
+
+    modals::draw(ui, app);
 
     ui.status_bar(|ui| {
         ui.label(&app.status.clone());

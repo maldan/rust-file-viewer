@@ -1,15 +1,17 @@
 //! Application state and selection / preview logic (no UI layout here).
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 
 use glam::Vec2;
 use mega_ui::wgpu::UiRenderer;
 use mega_ui::{DockNode, DockState, Ui};
-use megafile::FileMeta;
+use megafile::{FileMeta, WriteFile};
 
 use crate::archive::{self, OpenedArchive};
 use crate::host::{DrawStats, Scene};
-use crate::preview::{self, Preview, PREVIEW_TEX_SLOT};
+use crate::preview::{self, Preview, PreviewReady, PREVIEW_TEX_SLOT};
 use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,13 +30,20 @@ pub struct App {
     pub preview: Preview,
     /// Mutable buffer for text preview widget.
     pub preview_text: String,
-    /// Table mode: current virtual directory (`""` / `"/"` = root).
+    /// Current virtual directory (`""` / `"/"` = root). Used by table nav + import target.
     pub table_dir: String,
     pub dock: DockState,
     /// Pending GPU upload for image preview.
     pending_tex: Option<(Vec<u8>, u32, u32)>,
+    /// Bumped on each selection so stale worker results are ignored.
+    preview_job: u64,
+    preview_rx: Option<Receiver<(u64, PreviewReady)>>,
     pub open_request: bool,
+    pub upload_request: bool,
     pub quit: bool,
+    pub rename_open: bool,
+    pub rename_draft: String,
+    pub delete_open: bool,
 }
 
 impl App {
@@ -54,8 +63,14 @@ impl App {
                 DockNode::leaf(&["Preview"]),
             )),
             pending_tex: None,
+            preview_job: 0,
+            preview_rx: None,
             open_request: false,
+            upload_request: false,
             quit: false,
+            rename_open: false,
+            rename_draft: String::new(),
+            delete_open: false,
         };
         if let Some(path) = initial {
             app.open_path(&path);
@@ -69,11 +84,10 @@ impl App {
                 let n = opened.file_count();
                 self.status = format!("{} — {n} files", opened.path.display());
                 self.archive = Some(opened);
-                self.selected = None;
-                self.selected_meta = None;
-                self.preview = Preview::None;
-                self.pending_tex = None;
+                self.clear_selection();
                 self.table_dir = "/".into();
+                self.rename_open = false;
+                self.delete_open = false;
             }
             Err(e) => {
                 self.status = format!("Failed to open {}: {e}", path.display());
@@ -87,11 +101,24 @@ impl App {
         self.open_request = true;
     }
 
+    pub fn request_upload_dialog(&mut self) {
+        if self.archive.is_some() {
+            self.upload_request = true;
+        } else {
+            self.status = "Open an archive first".into();
+        }
+    }
+
     pub fn request_quit(&mut self) {
         self.quit = true;
     }
 
-    pub fn poll_open_dialog(&mut self) {
+    pub fn poll_dialogs(&mut self) {
+        self.poll_open_dialog();
+        self.poll_upload_dialog();
+    }
+
+    fn poll_open_dialog(&mut self) {
         if !self.open_request {
             return;
         }
@@ -104,7 +131,20 @@ impl App {
         }
     }
 
+    fn poll_upload_dialog(&mut self) {
+        if !self.upload_request {
+            return;
+        }
+        self.upload_request = false;
+        let Some(src) = rfd::FileDialog::new().pick_file() else {
+            return;
+        };
+        self.import_disk_file(&src);
+    }
+
     pub fn clear_selection(&mut self) {
+        self.preview_job = self.preview_job.wrapping_add(1);
+        self.preview_rx = None;
         self.selected = None;
         self.selected_meta = None;
         self.preview = Preview::None;
@@ -124,13 +164,14 @@ impl App {
                 let data = arch.read_all(path);
                 self.selected = Some(path.to_string());
                 self.selected_meta = Some(meta.clone());
+                self.table_dir = parent_dir(path);
                 match data {
-                    Ok(bytes) => {
-                        let preview = preview::build_preview(&meta.kind, &bytes);
-                        self.set_preview(preview);
-                    }
+                    Ok(bytes) => self.start_preview(meta.kind.clone(), bytes),
                     Err(e) => {
+                        self.preview_job = self.preview_job.wrapping_add(1);
+                        self.preview_rx = None;
                         self.preview = Preview::Error(e.to_string());
+                        self.preview_text.clear();
                         self.pending_tex = None;
                     }
                 }
@@ -142,19 +183,69 @@ impl App {
         }
     }
 
-    fn set_preview(&mut self, preview: Preview) {
+    /// Force-refresh selection (e.g. after rename target change).
+    fn reload_selection(&mut self, path: &str) {
+        self.selected = None;
+        self.select_file(path);
+    }
+
+    fn start_preview(&mut self, kind: String, bytes: Vec<u8>) {
+        self.preview_job = self.preview_job.wrapping_add(1);
+        let job = self.preview_job;
+        self.preview = Preview::Loading;
+        self.preview_text.clear();
+        self.pending_tex = None;
+
+        let (tx, rx) = mpsc::channel();
+        self.preview_rx = Some(rx);
+        thread::spawn(move || {
+            let ready = preview::build_preview_ready(&kind, &bytes);
+            let _ = tx.send((job, ready));
+        });
+    }
+
+    pub fn poll_preview_job(&mut self) {
+        let Some(rx) = self.preview_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((job, ready)) => {
+                self.preview_rx = None;
+                if job != self.preview_job {
+                    return;
+                }
+                self.apply_preview_ready(ready);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.preview_rx = None;
+                if matches!(self.preview, Preview::Loading) {
+                    self.preview = Preview::Error("preview worker died".into());
+                }
+            }
+        }
+    }
+
+    fn apply_preview_ready(&mut self, ready: PreviewReady) {
         self.pending_tex = None;
         self.preview_text.clear();
-        match &preview {
-            Preview::Image { rgba } => {
-                self.pending_tex = Some((rgba.pixels.clone(), rgba.width, rgba.height));
+        self.preview = match ready {
+            PreviewReady::Unsupported { kind } => Preview::Unsupported { kind },
+            PreviewReady::Text { body } => {
+                self.preview_text = body;
+                Preview::Text
             }
-            Preview::Text { body } => {
-                self.preview_text = body.clone();
+            PreviewReady::Image(img) => {
+                self.pending_tex = Some((img.pixels, img.width, img.height));
+                Preview::Image {
+                    width: img.width,
+                    height: img.height,
+                    src_width: img.src_width,
+                    src_height: img.src_height,
+                }
             }
-            _ => {}
-        }
-        self.preview = preview;
+            PreviewReady::Error(e) => Preview::Error(e),
+        };
     }
 
     pub fn enter_table_dir(&mut self, dir: String) {
@@ -174,6 +265,107 @@ impl App {
             self.table_dir = "/".into();
         }
     }
+
+    pub fn begin_rename(&mut self) {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        self.rename_draft = path;
+        self.rename_open = true;
+    }
+
+    pub fn begin_delete(&mut self) {
+        if self.selected.is_some() {
+            self.delete_open = true;
+        }
+    }
+
+    pub fn confirm_rename(&mut self) -> Result<(), String> {
+        let Some(from) = self.selected.clone() else {
+            return Err("nothing selected".into());
+        };
+        let to = self.rename_draft.trim().to_string();
+        if to.is_empty() {
+            return Err("path is empty".into());
+        }
+        let Some(arch) = self.archive.as_ref() else {
+            return Err("no archive".into());
+        };
+        arch.rename(&from, &to).map_err(|e| e.to_string())?;
+        self.rename_open = false;
+        self.refresh_status();
+        self.reload_selection(&to);
+        self.status = format!("renamed → {to}");
+        Ok(())
+    }
+
+    pub fn confirm_delete(&mut self) -> Result<(), String> {
+        let Some(path) = self.selected.clone() else {
+            return Err("nothing selected".into());
+        };
+        let Some(arch) = self.archive.as_ref() else {
+            return Err("no archive".into());
+        };
+        arch.delete(&path).map_err(|e| e.to_string())?;
+        self.delete_open = false;
+        self.clear_selection();
+        self.refresh_status();
+        self.status = format!("deleted {path}");
+        Ok(())
+    }
+
+    fn import_disk_file(&mut self, src: &Path) {
+        let Some(arch) = self.archive.as_ref() else {
+            self.status = "Open an archive first".into();
+            return;
+        };
+        let name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        let dest = archive::join_dir(&self.table_dir, name);
+        let kind = guess_kind(src);
+        let data = match std::fs::read(src) {
+            Ok(d) => d,
+            Err(e) => {
+                self.status = format!("read {}: {e}", src.display());
+                return;
+            }
+        };
+        match arch.write_file(WriteFile::new(&dest, kind, data)) {
+            Ok(()) => {
+                self.refresh_status();
+                self.reload_selection(&dest);
+                self.status = format!("imported {dest}");
+            }
+            Err(e) => {
+                self.status = format!("import failed: {e}");
+            }
+        }
+    }
+
+    fn refresh_status(&mut self) {
+        if let Some(arch) = self.archive.as_ref() {
+            let n = arch.file_count();
+            self.status = format!("{} — {n} files", arch.path.display());
+        }
+    }
+}
+
+fn parent_dir(path: &str) -> String {
+    let path = path.trim_end_matches('/');
+    match path.rfind('/') {
+        Some(0) | None => "/".into(),
+        Some(i) => path[..i].into(),
+    }
+}
+
+fn guess_kind(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "bin".into())
 }
 
 impl Scene for App {
@@ -190,8 +382,13 @@ impl Scene for App {
     }
 
     fn build(ui: &mut Ui, state: &mut Self, viewport: Vec2, _dt: f32, _stats: DrawStats) -> bool {
-        state.poll_open_dialog();
+        state.poll_dialogs();
+        state.poll_preview_job();
         ui::draw(ui, state, viewport);
+        if matches!(state.preview, Preview::Loading) {
+            // Keep pumping frames until the worker finishes.
+            ui.request_repaint();
+        }
         false
     }
 

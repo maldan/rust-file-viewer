@@ -6,10 +6,11 @@ use crate::preview::{Preview, PREVIEW_TEX_SLOT};
 
 enum View {
     Empty,
+    Loading,
     Unsupported(String),
     Error(String),
     Text,
-    Image { w: u32, h: u32 },
+    Image { w: u32, h: u32, src_w: u32, src_h: u32 },
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
@@ -18,7 +19,15 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
         return;
     };
 
-    ui.label(&meta.path);
+    ui.horizontal(|ui| {
+        ui.label(&meta.path);
+        if ui.icon_button("preview_rename", "edit", false) {
+            app.begin_rename();
+        }
+        if ui.icon_button("preview_delete", "delete", false) {
+            app.begin_delete();
+        }
+    });
     ui.horizontal(|ui| {
         ui.label(&format!("kind: {}", meta.kind));
         ui.label(&format!("size: {}", format_size(meta.size)));
@@ -30,18 +39,29 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
     let rest = (height - 56.0 * ui.scale()).max(80.0);
     let view = match &app.preview {
         Preview::None => View::Empty,
+        Preview::Loading => View::Loading,
         Preview::Unsupported { kind } => View::Unsupported(kind.clone()),
         Preview::Error(e) => View::Error(e.clone()),
-        Preview::Text { .. } => View::Text,
-        Preview::Image { rgba } => View::Image {
-            w: rgba.width,
-            h: rgba.height,
+        Preview::Text => View::Text,
+        Preview::Image {
+            width,
+            height,
+            src_width,
+            src_height,
+        } => View::Image {
+            w: *width,
+            h: *height,
+            src_w: *src_width,
+            src_h: *src_height,
         },
     };
 
     match view {
         View::Empty => {
             ui.label("(empty)");
+        }
+        View::Loading => {
+            ui.label("Loading preview…");
         }
         View::Unsupported(kind) => {
             ui.label(&format!("отображение не поддерживается (kind: {kind})"));
@@ -56,8 +76,12 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
                 Vec2::new(width, rest),
             );
         }
-        View::Image { w, h } => {
-            ui.label(&format!("{w}×{h}"));
+        View::Image { w, h, src_w, src_h } => {
+            if src_w != w || src_h != h {
+                ui.label(&format!("{src_w}×{src_h} → preview {w}×{h}"));
+            } else {
+                ui.label(&format!("{w}×{h}"));
+            }
             let avail = ui.available_size();
             let max_w = avail.x.max(1.0);
             let max_h = rest.max(1.0);

@@ -3,7 +3,7 @@
 mod image;
 mod text;
 
-pub use image::{decode_image, RgbaImage};
+pub use image::{decode_image, DecodedImage};
 pub use text::{looks_like_text_kind, try_decode_text};
 
 pub const PREVIEW_TEX_SLOT: u32 = 3;
@@ -12,30 +12,47 @@ pub const TEXT_PREVIEW_MAX: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub enum Preview {
     None,
+    /// Decode / prepare running on a worker thread.
+    Loading,
     Unsupported { kind: String },
-    Text { body: String },
-    Image { rgba: RgbaImage },
+    Text,
+    Image {
+        /// Texture / display size (may be downscaled).
+        width: u32,
+        height: u32,
+        /// Original pixel size before preview downscale.
+        src_width: u32,
+        src_height: u32,
+    },
     Error(String),
 }
 
-pub fn build_preview(kind: &str, data: &[u8]) -> Preview {
+/// Result of building a preview off the UI thread.
+pub enum PreviewReady {
+    Unsupported { kind: String },
+    Text { body: String },
+    Image(DecodedImage),
+    Error(String),
+}
+
+pub fn build_preview_ready(kind: &str, data: &[u8]) -> PreviewReady {
     let kind_l = kind.to_ascii_lowercase();
 
     if looks_like_text_kind(&kind_l) {
         return match try_decode_text(data, TEXT_PREVIEW_MAX) {
-            Ok(body) => Preview::Text { body },
-            Err(e) => Preview::Error(e),
+            Ok(body) => PreviewReady::Text { body },
+            Err(e) => PreviewReady::Error(e),
         };
     }
 
     if looks_like_image_kind(&kind_l) || image::sniff_image(data) {
         return match decode_image(data) {
-            Ok(rgba) => Preview::Image { rgba },
-            Err(e) => Preview::Error(e),
+            Ok(img) => PreviewReady::Image(img),
+            Err(e) => PreviewReady::Error(e),
         };
     }
 
-    Preview::Unsupported {
+    PreviewReady::Unsupported {
         kind: kind.to_string(),
     }
 }

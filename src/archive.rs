@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use megafile::{FileMeta, ListItem, MegaFile, FileBackend};
+use megafile::{FileMeta, ListItem, MegaFile, FileBackend, WriteFile};
 
 pub type Archive = MegaFile<FileBackend>;
 
@@ -32,6 +32,39 @@ impl OpenedArchive {
 
     pub fn file_count(&self) -> usize {
         self.mega.list_all().map(|v| v.len()).unwrap_or(0)
+    }
+
+    pub fn write_file(&self, file: WriteFile) -> megafile::Result<()> {
+        self.mega.write_file(file)
+    }
+
+    pub fn delete(&self, path: &str) -> megafile::Result<()> {
+        self.mega.delete(path)
+    }
+
+    /// Copy entry to a new key, then remove the old one.
+    pub fn rename(&self, from: &str, to: &str) -> megafile::Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        megafile::validate_path(to)?;
+        if self.mega.meta(to).is_ok() {
+            return Err(megafile::Error::InvalidPath(format!(
+                "already exists: {to}"
+            )));
+        }
+        let meta = self.mega.meta(from)?;
+        let data = self.mega.read_all(from)?;
+        self.mega.write_file(WriteFile {
+            path: to.to_string(),
+            kind: meta.kind,
+            data,
+            created_at: Some(meta.created_at),
+            updated_at: None,
+            flags: meta.flags,
+        })?;
+        self.mega.delete(from)?;
+        Ok(())
     }
 }
 
