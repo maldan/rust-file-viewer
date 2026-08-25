@@ -1,7 +1,16 @@
 pub fn looks_like_text_kind(kind: &str) -> bool {
+    if kind.starts_with("text/") {
+        return true;
+    }
     matches!(
         kind,
-        "text"
+        // Common non-text/* MIME that is still previewable as text.
+        "application/json"
+            | "application/xml"
+            | "application/javascript"
+            | "application/typescript"
+            // Legacy bare kinds.
+            | "text"
             | "txt"
             | "json"
             | "xml"

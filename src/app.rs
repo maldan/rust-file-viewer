@@ -39,10 +39,13 @@ pub struct App {
     preview_job: u64,
     preview_rx: Option<Receiver<(u64, PreviewReady)>>,
     pub open_request: bool,
+    pub new_request: bool,
     pub upload_request: bool,
     pub quit: bool,
     pub rename_open: bool,
     pub rename_draft: String,
+    pub kind_open: bool,
+    pub kind_draft: String,
     pub delete_open: bool,
 }
 
@@ -66,10 +69,13 @@ impl App {
             preview_job: 0,
             preview_rx: None,
             open_request: false,
+            new_request: false,
             upload_request: false,
             quit: false,
             rename_open: false,
             rename_draft: String::new(),
+            kind_open: false,
+            kind_draft: String::new(),
             delete_open: false,
         };
         if let Some(path) = initial {
@@ -87,6 +93,7 @@ impl App {
                 self.clear_selection();
                 self.table_dir = "/".into();
                 self.rename_open = false;
+                self.kind_open = false;
                 self.delete_open = false;
             }
             Err(e) => {
@@ -97,8 +104,32 @@ impl App {
         }
     }
 
+    pub fn create_path(&mut self, path: &Path) {
+        // Drop previous archive before truncating a path (incl. re-create same file).
+        self.archive = None;
+        self.clear_selection();
+        self.table_dir = "/".into();
+        self.rename_open = false;
+        self.kind_open = false;
+        self.delete_open = false;
+
+        match OpenedArchive::create(path) {
+            Ok(opened) => {
+                self.status = format!("{} — new archive", opened.path.display());
+                self.archive = Some(opened);
+            }
+            Err(e) => {
+                self.status = format!("Failed to create {}: {e}", path.display());
+            }
+        }
+    }
+
     pub fn request_open_dialog(&mut self) {
         self.open_request = true;
+    }
+
+    pub fn request_new_dialog(&mut self) {
+        self.new_request = true;
     }
 
     pub fn request_upload_dialog(&mut self) {
@@ -114,8 +145,25 @@ impl App {
     }
 
     pub fn poll_dialogs(&mut self) {
+        self.poll_new_dialog();
         self.poll_open_dialog();
         self.poll_upload_dialog();
+    }
+
+    fn poll_new_dialog(&mut self) {
+        if !self.new_request {
+            return;
+        }
+        self.new_request = false;
+        let file = rfd::FileDialog::new()
+            .add_filter("MegaFile", &["mgfl"])
+            .set_file_name("untitled.mgfl")
+            .save_file();
+        let Some(path) = file else {
+            return;
+        };
+        let path = ensure_mgfl_ext(path);
+        self.create_path(&path);
     }
 
     fn poll_open_dialog(&mut self) {
@@ -274,6 +322,14 @@ impl App {
         self.rename_open = true;
     }
 
+    pub fn begin_edit_kind(&mut self) {
+        let Some(meta) = self.selected_meta.as_ref() else {
+            return;
+        };
+        self.kind_draft = meta.kind.clone();
+        self.kind_open = true;
+    }
+
     pub fn begin_delete(&mut self) {
         if self.selected.is_some() {
             self.delete_open = true;
@@ -296,6 +352,24 @@ impl App {
         self.refresh_status();
         self.reload_selection(&to);
         self.status = format!("renamed → {to}");
+        Ok(())
+    }
+
+    pub fn confirm_edit_kind(&mut self) -> Result<(), String> {
+        let Some(path) = self.selected.clone() else {
+            return Err("nothing selected".into());
+        };
+        let kind = self.kind_draft.trim().to_string();
+        if kind.is_empty() {
+            return Err("kind is empty".into());
+        }
+        let Some(arch) = self.archive.as_ref() else {
+            return Err("no archive".into());
+        };
+        arch.set_kind(&path, &kind).map_err(|e| e.to_string())?;
+        self.kind_open = false;
+        self.reload_selection(&path);
+        self.status = format!("kind → {kind}");
         Ok(())
     }
 
@@ -332,7 +406,7 @@ impl App {
                 return;
             }
         };
-        match arch.write_file(WriteFile::new(&dest, kind, data)) {
+        match arch.write_file(WriteFile::new(&dest, kind, data).overwrite(true)) {
             Ok(()) => {
                 self.refresh_status();
                 self.reload_selection(&dest);
@@ -361,11 +435,42 @@ fn parent_dir(path: &str) -> String {
 }
 
 fn guess_kind(path: &Path) -> String {
-    path.extension()
+    let ext = path
+        .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .filter(|e| !e.is_empty())
-        .unwrap_or_else(|| "bin".into())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tga" => "image/x-tga",
+        "tif" | "tiff" => "image/tiff",
+        "svg" => "image/svg+xml",
+        "txt" | "log" | "md" => "text/plain",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "csv" => "text/csv",
+        "js" => "text/javascript",
+        "ts" => "text/typescript",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "toml" => "application/toml",
+        "yaml" | "yml" => "application/yaml",
+        "" => "application/octet-stream",
+        other => other,
+    }
+    .into()
+}
+
+fn ensure_mgfl_ext(path: PathBuf) -> PathBuf {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("mgfl") => path,
+        _ => path.with_extension("mgfl"),
+    }
 }
 
 impl Scene for App {

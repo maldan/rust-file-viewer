@@ -18,6 +18,13 @@ impl OpenedArchive {
         Ok(Self { path, mega })
     }
 
+    /// Create a fresh empty archive on disk (truncates if the path already exists).
+    pub fn create(path: impl AsRef<Path>) -> megafile::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let mega = MegaFile::create(&path)?;
+        Ok(Self { path, mega })
+    }
+
     pub fn list_dir(&self, dir: &str) -> megafile::Result<Vec<ListItem>> {
         self.mega.list(dir)
     }
@@ -62,9 +69,28 @@ impl OpenedArchive {
             created_at: Some(meta.created_at),
             updated_at: None,
             flags: meta.flags,
+            overwrite: false,
         })?;
         self.mega.delete(from)?;
         Ok(())
+    }
+
+    /// Rewrite the same path with a new `kind` (data unchanged).
+    pub fn set_kind(&self, path: &str, kind: &str) -> megafile::Result<()> {
+        let meta = self.mega.meta(path)?;
+        if meta.kind == kind {
+            return Ok(());
+        }
+        let data = self.mega.read_all(path)?;
+        self.mega.write_file(WriteFile {
+            path: path.to_string(),
+            kind: kind.to_string(),
+            data,
+            created_at: Some(meta.created_at),
+            updated_at: None,
+            flags: meta.flags,
+            overwrite: true,
+        })
     }
 }
 

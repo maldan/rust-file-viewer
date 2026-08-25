@@ -30,6 +30,9 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
     });
     ui.horizontal(|ui| {
         ui.label(&format!("kind: {}", meta.kind));
+        if ui.icon_button("preview_edit_kind", "edit", false) {
+            app.begin_edit_kind();
+        }
         ui.label(&format!("size: {}", format_size(meta.size)));
         ui.label(&format!("created: {}", format_time(meta.created_at)));
         ui.label(&format!("updated: {}", format_time(meta.updated_at)));

@@ -6,6 +6,9 @@ use crate::app::{App, NavMode};
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
     ui.menu("File", |ui| {
+        if ui.menu_item_icon("file", "New…").clicked() {
+            app.request_new_dialog();
+        }
         if ui.menu_item_icon("folder_open", "Open…").clicked() {
             app.request_open_dialog();
         }

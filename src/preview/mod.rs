@@ -38,16 +38,17 @@ pub enum PreviewReady {
 pub fn build_preview_ready(kind: &str, data: &[u8]) -> PreviewReady {
     let kind_l = kind.to_ascii_lowercase();
 
-    if looks_like_text_kind(&kind_l) {
-        return match try_decode_text(data, TEXT_PREVIEW_MAX) {
-            Ok(body) => PreviewReady::Text { body },
+    // Images: prefer MIME `image/*`, then legacy bare types / sniff.
+    if looks_like_image_kind(&kind_l) || image::sniff_image(data) {
+        return match decode_image(data) {
+            Ok(img) => PreviewReady::Image(img),
             Err(e) => PreviewReady::Error(e),
         };
     }
 
-    if looks_like_image_kind(&kind_l) || image::sniff_image(data) {
-        return match decode_image(data) {
-            Ok(img) => PreviewReady::Image(img),
+    if looks_like_text_kind(&kind_l) {
+        return match try_decode_text(data, TEXT_PREVIEW_MAX) {
+            Ok(body) => PreviewReady::Text { body },
             Err(e) => PreviewReady::Error(e),
         };
     }
@@ -58,6 +59,10 @@ pub fn build_preview_ready(kind: &str, data: &[u8]) -> PreviewReady {
 }
 
 fn looks_like_image_kind(kind: &str) -> bool {
+    if kind.starts_with("image/") {
+        return true;
+    }
+    // Legacy bare kinds still used in older archives.
     matches!(
         kind,
         "texture"
@@ -70,5 +75,8 @@ fn looks_like_image_kind(kind: &str) -> bool {
             | "bmp"
             | "tga"
             | "dds"
+            | "ico"
+            | "tiff"
+            | "tif"
     )
 }

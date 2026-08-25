@@ -1,4 +1,4 @@
-//! Modal dialogs: rename key + delete confirm.
+//! Modal dialogs: rename key, edit kind, delete confirm.
 
 use glam::Vec2;
 use mega_ui::{Ui, Window};
@@ -7,6 +7,7 @@ use crate::app::App;
 
 pub fn draw(ui: &mut Ui, app: &mut App) {
     draw_rename(ui, app);
+    draw_edit_kind(ui, app);
     draw_delete(ui, app);
 }
 
@@ -58,8 +59,64 @@ fn draw_rename(ui: &mut Ui, app: &mut App) {
             }
             Err(e) => {
                 err = Some(e);
-                // Keep modal open; flag may have stayed true.
                 app.rename_open = true;
+            }
+        }
+    }
+    if let Some(e) = err {
+        ui.notify_error(e);
+    }
+}
+
+fn draw_edit_kind(ui: &mut Ui, app: &mut App) {
+    if !app.kind_open {
+        return;
+    }
+
+    let mut apply = false;
+    let mut cancel = false;
+    let mut err: Option<String> = None;
+
+    ui.modal(
+        Window::new("Edit kind")
+            .size(Vec2::new(420.0, 160.0))
+            .open(&mut app.kind_open),
+        |ui| {
+            ui.label("Kind (MIME-like, e.g. image/png):");
+            ui.text_input("edit_kind", &mut app.kind_draft);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+                if ui
+                    .button_with("kind_ok", |ui| {
+                        ui.icon("edit", 14.0);
+                        ui.label("Save");
+                    })
+                    .clicked()
+                {
+                    apply = true;
+                }
+            });
+        },
+    );
+
+    if cancel {
+        ui.close_modal();
+        app.kind_open = false;
+        return;
+    }
+    if apply {
+        match app.confirm_edit_kind() {
+            Ok(()) => {
+                ui.close_modal();
+                ui.notify_success("Kind updated");
+                ui.request_repaint();
+            }
+            Err(e) => {
+                err = Some(e);
+                app.kind_open = true;
             }
         }
     }
