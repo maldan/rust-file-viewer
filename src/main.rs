@@ -14,6 +14,9 @@ use app::App;
 use host::Host;
 
 fn main() {
+    #[cfg(windows)]
+    win_assoc::set_app_user_model_id();
+
     let mut args = std::env::args().skip(1);
     let mut open_path: Option<PathBuf> = None;
 

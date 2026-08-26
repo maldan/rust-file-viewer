@@ -10,10 +10,11 @@ use mega_ui::{CursorIcon, Ui, UiInput};
 pub use mega_ui::wgpu::DrawStats;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Icon, Window as WinitWindow, WindowId};
+use mega_render::WGPU_FEATURES;
 
 struct Gpu {
     device: wgpu::Device,
@@ -23,19 +24,21 @@ struct Gpu {
     renderer: UiRenderer,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FrameInput {
     pub mouse_pos: Vec2,
     pub mouse_down: bool,
-    mouse_pressed: bool,
-    mouse_released: bool,
-    mouse_right_down: bool,
-    mouse_right_pressed: bool,
-    mouse_right_released: bool,
-    mouse_middle_down: bool,
-    mouse_middle_pressed: bool,
-    mouse_middle_released: bool,
-    scroll_delta: Vec2,
+    pub mouse_pressed: bool,
+    pub mouse_released: bool,
+    pub mouse_right_down: bool,
+    pub mouse_right_pressed: bool,
+    pub mouse_right_released: bool,
+    pub mouse_middle_down: bool,
+    pub mouse_middle_pressed: bool,
+    pub mouse_middle_released: bool,
+    /// Raw device mouse motion this frame (same as model-rig / model-painter).
+    pub look_delta: Vec2,
+    pub scroll_delta: Vec2,
     text: String,
     key_backspace: bool,
     key_delete: bool,
@@ -45,8 +48,8 @@ pub struct FrameInput {
     key_up: bool,
     key_down: bool,
     key_home: bool,
-    key_end: bool,
-    key_shift: bool,
+    pub key_end: bool,
+    pub key_shift: bool,
     key_ctrl: bool,
     key_copy: bool,
     key_paste: bool,
@@ -66,6 +69,7 @@ impl FrameInput {
         self.mouse_right_released = false;
         self.mouse_middle_pressed = false;
         self.mouse_middle_released = false;
+        self.look_delta = Vec2::ZERO;
         self.scroll_delta = Vec2::ZERO;
         self.text.clear();
         self.key_backspace = false;
@@ -136,8 +140,17 @@ pub trait Scene {
     fn init(_ui: &mut Ui) {}
     /// Build widgets for this frame. Return `true` to keep redrawing.
     fn build(ui: &mut Ui, state: &mut Self, viewport: Vec2, dt: f32, stats: DrawStats) -> bool;
+    fn begin_frame(_state: &mut Self, _input: &FrameInput) {}
     /// Upload dynamic textures (preview image, etc.) before draw.
     fn sync_gpu(
+        _state: &mut Self,
+        _device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        _renderer: &mut UiRenderer,
+    ) {
+    }
+    /// Offscreen 3D (or other) pass after UI layout, before UI draw.
+    fn render_scene(
         _state: &mut Self,
         _device: &wgpu::Device,
         _queue: &wgpu::Queue,
@@ -208,13 +221,17 @@ impl<S: Scene> Host<S> {
         }))
         .expect("no suitable GPU adapter");
 
+        let mut limits = wgpu::Limits::default();
+        let adapter_bytes = adapter.limits().max_color_attachment_bytes_per_sample;
+        limits.max_color_attachment_bytes_per_sample = adapter_bytes.min(64).max(36);
+
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mega-ui demo"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_features: adapter.features() & WGPU_FEATURES,
+            required_limits: limits,
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-            experimental_features: wgpu::ExperimentalFeatures::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
         }))
         .expect("request_device");
 
@@ -280,6 +297,7 @@ impl<S: Scene> Host<S> {
         self.last_frame = now;
 
         let viewport = Vec2::new(size.width as f32, size.height as f32);
+        S::begin_frame(&mut self.state, &self.input);
         let input = self.input.to_ui(viewport, dt);
         self.ui.begin_frame(input);
         let keep = S::build(
@@ -305,6 +323,12 @@ impl<S: Scene> Host<S> {
         };
 
         S::sync_gpu(
+            &mut self.state,
+            &gpu.device,
+            &gpu.queue,
+            &mut gpu.renderer,
+        );
+        S::render_scene(
             &mut self.state,
             &gpu.device,
             &gpu.queue,
@@ -401,13 +425,75 @@ impl<S: Scene> ApplicationHandler for Host<S> {
         let (w, h) = S::window_size();
         let mut attrs = WinitWindow::default_attributes()
             .with_title(S::title())
-            .with_inner_size(LogicalSize::new(w, h));
-        if let Some(icon) = load_window_icon() {
-            attrs = attrs.with_window_icon(Some(icon));
+            .with_inner_size(LogicalSize::new(w, h))
+            // Avoid registering a taskbar button before icons are applied.
+            .with_visible(false);
+        #[cfg(windows)]
+        {
+            use winit::dpi::PhysicalSize;
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+
+            // Prefer the icon embedded by winresource (ordinal 1).
+            let small = Icon::from_resource(1, Some(PhysicalSize::new(32, 32)))
+                .ok()
+                .or_else(|| load_window_icon(32));
+            let big = Icon::from_resource(1, Some(PhysicalSize::new(256, 256)))
+                .ok()
+                .or_else(|| Icon::from_resource(1, Some(PhysicalSize::new(48, 48))).ok())
+                .or_else(|| load_window_icon(256));
+            if let Some(icon) = small.clone() {
+                attrs = attrs.with_window_icon(Some(icon));
+            }
+            if let Some(icon) = big.clone() {
+                attrs = attrs.with_taskbar_icon(Some(icon));
+            }
+
+            let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+            {
+                use winit::platform::windows::WindowExtWindows;
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = window.as_ref().window_handle() {
+                    if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                        crate::win_assoc::apply_hwnd_icons(h.hwnd.get() as _);
+                    }
+                }
+                // Re-apply via winit APIs after HWND exists.
+                if let Some(icon) = big {
+                    window.set_taskbar_icon(Some(icon));
+                }
+                if let Some(icon) = small {
+                    window.set_window_icon(Some(icon));
+                }
+            }
+            window.set_visible(true);
+            self.init_gpu(window.clone());
+            window.request_redraw();
+            return;
         }
-        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
-        self.init_gpu(window.clone());
-        window.request_redraw();
+        #[cfg(not(windows))]
+        {
+            if let Some(icon) = load_window_icon(32) {
+                attrs = attrs.with_window_icon(Some(icon));
+            }
+            let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+            window.set_visible(true);
+            self.init_gpu(window.clone());
+            window.request_redraw();
+        }
+    }
+
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: winit::event::DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta } = event {
+            self.input.look_delta += Vec2::new(delta.0 as f32, delta.1 as f32);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
     }
 
     fn window_event(
@@ -572,12 +658,11 @@ fn map_cursor(icon: CursorIcon) -> winit::window::CursorIcon {
     }
 }
 
-fn load_window_icon() -> Option<Icon> {
+fn load_window_icon(max_edge: u32) -> Option<Icon> {
     let bytes = include_bytes!("../assets/icon.ico");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
-    // Prefer a crisp title-bar size when the decoder returns the largest frame.
-    let img = if img.width() > 32 || img.height() > 32 {
-        image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3)
+    let img = if img.width() > max_edge || img.height() > max_edge {
+        image::imageops::resize(&img, max_edge, max_edge, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };

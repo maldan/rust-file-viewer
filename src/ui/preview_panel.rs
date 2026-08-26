@@ -11,6 +11,7 @@ enum View {
     Error(String),
     Text,
     Image { w: u32, h: u32, src_w: u32, src_h: u32 },
+    Mesh { vertices: usize, triangles: usize },
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
@@ -57,6 +58,13 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
             src_w: *src_width,
             src_h: *src_height,
         },
+        Preview::Mesh {
+            vertices,
+            triangles,
+        } => View::Mesh {
+            vertices: *vertices,
+            triangles: *triangles,
+        },
     };
 
     match view {
@@ -90,6 +98,22 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
             let max_h = rest.max(1.0);
             let (dw, dh) = fit(w as f32, h as f32, max_w, max_h);
             ui.texture(PREVIEW_TEX_SLOT, Vec2::new(dw, dh));
+        }
+        View::Mesh {
+            vertices,
+            triangles,
+        } => {
+            ui.label(&format!("{vertices} verts, {triangles} tris  ·  RMB orbit · MMB pan · wheel zoom"));
+            let avail = ui.available_size();
+            let size = Vec2::new(avail.x.max(1.0), rest.max(1.0));
+            app.mesh_preview.set_viewport(size);
+            let rect = ui.texture(PREVIEW_TEX_SLOT, size);
+            let hovered = ui.rect_hovered(rect);
+            let pointer = app.pointer.clone();
+            app.mesh_preview.navigate(hovered, rect, &pointer);
+            if app.mesh_preview.interacting() {
+                ui.request_repaint();
+            }
         }
     }
 }

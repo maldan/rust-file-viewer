@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-megafile = { path = "../../../rust_lib/mega/file" }
+mega-file = { path = "../../../rust_lib/mega/file" }
+mega-render = { path = "../../../rust_lib/mega/render" }
 mega-ui = { path = "../../../rust_lib/mega/ui", features = ["wgpu"] }
 wgpu = "30"
 winit = "0.30"

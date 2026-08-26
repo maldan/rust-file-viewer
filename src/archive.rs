@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use megafile::{FileMeta, ListItem, MegaFile, FileBackend, WriteFile};
+use mega_file::{FileMeta, ListItem, MegaFile, FileBackend, WriteFile};
 
 pub type Archive = MegaFile<FileBackend>;
 
@@ -12,28 +12,28 @@ pub struct OpenedArchive {
 }
 
 impl OpenedArchive {
-    pub fn open(path: impl AsRef<Path>) -> megafile::Result<Self> {
+    pub fn open(path: impl AsRef<Path>) -> mega_file::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let mega = MegaFile::open(&path)?;
         Ok(Self { path, mega })
     }
 
     /// Create a fresh empty archive on disk (truncates if the path already exists).
-    pub fn create(path: impl AsRef<Path>) -> megafile::Result<Self> {
+    pub fn create(path: impl AsRef<Path>) -> mega_file::Result<Self> {
         let path = path.as_ref().to_path_buf();
         let mega = MegaFile::create(&path)?;
         Ok(Self { path, mega })
     }
 
-    pub fn list_dir(&self, dir: &str) -> megafile::Result<Vec<ListItem>> {
+    pub fn list_dir(&self, dir: &str) -> mega_file::Result<Vec<ListItem>> {
         self.mega.list(dir)
     }
 
-    pub fn meta(&self, path: &str) -> megafile::Result<FileMeta> {
+    pub fn meta(&self, path: &str) -> mega_file::Result<FileMeta> {
         self.mega.meta(path)
     }
 
-    pub fn read_all(&self, path: &str) -> megafile::Result<Vec<u8>> {
+    pub fn read_all(&self, path: &str) -> mega_file::Result<Vec<u8>> {
         self.mega.read_all(path)
     }
 
@@ -41,22 +41,22 @@ impl OpenedArchive {
         self.mega.list_all().map(|v| v.len()).unwrap_or(0)
     }
 
-    pub fn write_file(&self, file: WriteFile) -> megafile::Result<()> {
+    pub fn write_file(&self, file: WriteFile) -> mega_file::Result<()> {
         self.mega.write_file(file)
     }
 
-    pub fn delete(&self, path: &str) -> megafile::Result<()> {
+    pub fn delete(&self, path: &str) -> mega_file::Result<()> {
         self.mega.delete(path)
     }
 
     /// Copy entry to a new key, then remove the old one.
-    pub fn rename(&self, from: &str, to: &str) -> megafile::Result<()> {
+    pub fn rename(&self, from: &str, to: &str) -> mega_file::Result<()> {
         if from == to {
             return Ok(());
         }
-        megafile::validate_path(to)?;
+        mega_file::validate_path(to)?;
         if self.mega.meta(to).is_ok() {
-            return Err(megafile::Error::InvalidPath(format!(
+            return Err(mega_file::Error::InvalidPath(format!(
                 "already exists: {to}"
             )));
         }
@@ -76,7 +76,7 @@ impl OpenedArchive {
     }
 
     /// Rewrite the same path with a new `kind` (data unchanged).
-    pub fn set_kind(&self, path: &str, kind: &str) -> megafile::Result<()> {
+    pub fn set_kind(&self, path: &str, kind: &str) -> mega_file::Result<()> {
         let meta = self.mega.meta(path)?;
         if meta.kind == kind {
             return Ok(());
@@ -124,7 +124,7 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-/// `created_at` is millis since Unix epoch (megafile convention in demo).
+/// `created_at` is millis since Unix epoch (mega_file convention in demo).
 pub fn format_time(ms: u64) -> String {
     if ms == 0 {
         return "—".into();

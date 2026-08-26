@@ -7,11 +7,11 @@ use std::thread;
 use glam::Vec2;
 use mega_ui::wgpu::UiRenderer;
 use mega_ui::{DockNode, DockState, Ui};
-use megafile::{FileMeta, WriteFile};
+use mega_file::{FileMeta, WriteFile};
 
 use crate::archive::{self, OpenedArchive};
-use crate::host::{DrawStats, Scene};
-use crate::preview::{self, Preview, PreviewReady, PREVIEW_TEX_SLOT};
+use crate::host::{DrawStats, FrameInput, Scene};
+use crate::preview::{self, MeshPreview, Preview, PreviewReady, PREVIEW_TEX_SLOT};
 use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,8 @@ pub struct App {
     pub dock: DockState,
     /// Pending GPU upload for image preview.
     pending_tex: Option<(Vec<u8>, u32, u32)>,
+    pub mesh_preview: MeshPreview,
+    pub pointer: FrameInput,
     /// Bumped on each selection so stale worker results are ignored.
     preview_job: u64,
     preview_rx: Option<Receiver<(u64, PreviewReady)>>,
@@ -66,6 +68,8 @@ impl App {
                 DockNode::leaf(&["Preview"]),
             )),
             pending_tex: None,
+            mesh_preview: MeshPreview::new(),
+            pointer: FrameInput::default(),
             preview_job: 0,
             preview_rx: None,
             open_request: false,
@@ -198,6 +202,7 @@ impl App {
         self.preview = Preview::None;
         self.preview_text.clear();
         self.pending_tex = None;
+        self.mesh_preview.clear();
     }
 
     pub fn select_file(&mut self, path: &str) {
@@ -243,6 +248,7 @@ impl App {
         self.preview = Preview::Loading;
         self.preview_text.clear();
         self.pending_tex = None;
+        self.mesh_preview.clear();
 
         let (tx, rx) = mpsc::channel();
         self.preview_rx = Some(rx);
@@ -290,6 +296,15 @@ impl App {
                     height: img.height,
                     src_width: img.src_width,
                     src_height: img.src_height,
+                }
+            }
+            PreviewReady::Mesh(mesh) => {
+                let vertices = mesh.positions.len();
+                let triangles = mesh.indices.len() / 3;
+                self.mesh_preview.set_pending(mesh);
+                Preview::Mesh {
+                    vertices,
+                    triangles,
                 }
             }
             PreviewReady::Error(e) => Preview::Error(e),
@@ -460,6 +475,7 @@ fn guess_kind(path: &Path) -> String {
         "xml" => "application/xml",
         "toml" => "application/toml",
         "yaml" | "yml" => "application/yaml",
+        "mesh" => "mega-render/mesh",
         "" => "application/octet-stream",
         other => other,
     }
@@ -486,12 +502,15 @@ impl Scene for App {
         ui.load_builtin_icons();
     }
 
+    fn begin_frame(state: &mut Self, input: &FrameInput) {
+        state.pointer = input.clone();
+    }
+
     fn build(ui: &mut Ui, state: &mut Self, viewport: Vec2, _dt: f32, _stats: DrawStats) -> bool {
         state.poll_dialogs();
         state.poll_preview_job();
         ui::draw(ui, state, viewport);
-        if matches!(state.preview, Preview::Loading) {
-            // Keep pumping frames until the worker finishes.
+        if matches!(state.preview, Preview::Loading) || state.mesh_preview.interacting() {
             ui.request_repaint();
         }
         false
@@ -506,6 +525,18 @@ impl Scene for App {
         if let Some((pixels, w, h)) = state.pending_tex.take() {
             renderer.set_texture_rgba(device, queue, PREVIEW_TEX_SLOT, &pixels, w, h, "preview");
         }
+    }
+
+    fn render_scene(
+        state: &mut Self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        renderer: &mut UiRenderer,
+    ) {
+        let active = matches!(state.preview, Preview::Mesh { .. });
+        state
+            .mesh_preview
+            .sync_and_render(device, queue, renderer, active);
     }
 
     fn want_quit(state: &Self) -> bool {

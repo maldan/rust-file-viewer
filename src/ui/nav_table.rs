@@ -1,6 +1,6 @@
 use glam::Vec2;
 use mega_ui::{ScrollAxes, TableColumn, Ui};
-use megafile::ListItem;
+use mega_file::ListItem;
 
 use crate::app::{file_name, format_size, format_time, join_dir, App};
 
@@ -72,9 +72,10 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
 
                     for item in &items {
                         match item {
-                            ListItem::Dir(name) => {
-                                let child = join_dir(&dir, name);
-                                let name = name.clone();
+                            ListItem::Dir(d) => {
+                                let child = join_dir(&dir, &d.name);
+                                let name = d.name.clone();
+                                let size = format_size(d.size);
                                 if ui
                                     .table_row(|ui| {
                                         ui.table_cell(|ui| {
@@ -84,7 +85,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
                                             });
                                         });
                                         ui.table_cell(|ui| ui.label("dir"));
-                                        ui.table_cell(|ui| ui.label("—"));
+                                        ui.table_cell(|ui| ui.label(&size));
                                         ui.table_cell(|ui| ui.label("—"));
                                     })
                                     .clicked()

@@ -1,6 +1,6 @@
 use glam::Vec2;
 use mega_ui::{ScrollAxes, Ui};
-use megafile::ListItem;
+use mega_file::ListItem;
 
 use crate::app::{file_name, join_dir, App};
 
@@ -48,11 +48,11 @@ fn draw_level(
 ) {
     for item in items {
         match item {
-            ListItem::Dir(name) => {
-                let child_dir = join_dir(dir, name);
+            ListItem::Dir(d) => {
+                let child_dir = join_dir(dir, &d.name);
                 let id = format!("dir:{child_dir}");
                 let children = arch.list_dir(&child_dir).unwrap_or_default();
-                ui.tree_node_icon(&id, "folder", name, |ui| {
+                ui.tree_node_icon(&id, "folder", &d.name, |ui| {
                     draw_level(ui, arch, &child_dir, &children, select);
                 });
             }

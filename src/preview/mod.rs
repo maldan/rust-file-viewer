@@ -1,9 +1,11 @@
 //! Preview payloads derived from archive entry kind + bytes.
 
 mod image;
+mod mesh;
 mod text;
 
 pub use image::{decode_image, DecodedImage};
+pub use mesh::{decode_mesh, looks_like_mesh_kind, sniff_mesh, MeshPreview};
 pub use text::{looks_like_text_kind, try_decode_text};
 
 pub const PREVIEW_TEX_SLOT: u32 = 3;
@@ -24,6 +26,10 @@ pub enum Preview {
         src_width: u32,
         src_height: u32,
     },
+    Mesh {
+        vertices: usize,
+        triangles: usize,
+    },
     Error(String),
 }
 
@@ -32,11 +38,19 @@ pub enum PreviewReady {
     Unsupported { kind: String },
     Text { body: String },
     Image(DecodedImage),
+    Mesh(mega_render::Mesh),
     Error(String),
 }
 
 pub fn build_preview_ready(kind: &str, data: &[u8]) -> PreviewReady {
     let kind_l = kind.to_ascii_lowercase();
+
+    if looks_like_mesh_kind(&kind_l) || sniff_mesh(data) {
+        return match decode_mesh(data) {
+            Ok(mesh) => PreviewReady::Mesh(mesh),
+            Err(e) => PreviewReady::Error(e),
+        };
+    }
 
     // Images: prefer MIME `image/*`, then legacy bare types / sniff.
     if looks_like_image_kind(&kind_l) || image::sniff_image(data) {
