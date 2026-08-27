@@ -52,7 +52,7 @@ fn draw_level(
                 let child_dir = join_dir(dir, &d.name);
                 let id = format!("dir:{child_dir}");
                 let children = arch.list_dir(&child_dir).unwrap_or_default();
-                ui.tree_node_icon(&id, "folder", &d.name, |ui| {
+                ui.tree_node_icon_open(&id, "folder", &d.name, true, |ui| {
                     draw_level(ui, arch, &child_dir, &children, select);
                 });
             }
