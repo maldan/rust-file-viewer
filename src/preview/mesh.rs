@@ -40,7 +40,8 @@ pub struct MeshPreviewGpu {
 
 impl MeshPreviewGpu {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut UiRenderer) -> Self {
-        let mut visualizer = WgpuVisualizer::new(device, queue);
+        let mut visualizer =
+            WgpuVisualizer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
         visualizer.set_debug_view(DebugView::Wireframe);
         let target = SceneTarget::new(device, 1, 1, "mesh preview");
         target.bind(device, renderer);
@@ -78,6 +79,7 @@ impl MeshPreviewGpu {
             .materials
             .insert(Material::new([0.55, 0.55, 0.58, 1.0], 0.0, 0.8));
         scene.nodes.insert(Node {
+            id: Node::new_id(),
             name: "mesh".into(),
             parent: None,
             local: Transform::default(),

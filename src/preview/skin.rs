@@ -40,7 +40,8 @@ pub struct SkinPreviewGpu {
 
 impl SkinPreviewGpu {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut UiRenderer) -> Self {
-        let mut visualizer = WgpuVisualizer::new(device, queue);
+        let mut visualizer =
+            WgpuVisualizer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
         let target = SceneTarget::new(device, 1, 1, "skin preview");
         target.bind(device, renderer);
         visualizer.ensure_target(1, 1);
