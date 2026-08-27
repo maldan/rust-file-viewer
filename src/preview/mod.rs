@@ -1,11 +1,19 @@
 //! Preview payloads derived from archive entry kind + bytes.
 
 mod image;
+mod material;
 mod mesh;
+mod orbit_view;
+mod skin;
 mod text;
 
 pub use image::{decode_image, DecodedImage};
+pub use material::{
+    build_material_ready, collect_material_tex_raw, decode_material, looks_like_material_kind,
+    sniff_material, MaterialPreview, MaterialPreviewData,
+};
 pub use mesh::{decode_mesh, looks_like_mesh_kind, sniff_mesh, MeshPreview};
+pub use skin::{decode_skin, looks_like_skin_kind, sniff_skin, SkinPreview};
 pub use text::{looks_like_text_kind, try_decode_text};
 
 pub const PREVIEW_TEX_SLOT: u32 = 3;
@@ -30,6 +38,13 @@ pub enum Preview {
         vertices: usize,
         triangles: usize,
     },
+    Skin {
+        joints: usize,
+    },
+    Material {
+        maps_found: usize,
+        maps_wanted: usize,
+    },
     Error(String),
 }
 
@@ -39,6 +54,8 @@ pub enum PreviewReady {
     Text { body: String },
     Image(DecodedImage),
     Mesh(mega_render::Mesh),
+    Skin(mega_render::SkinFile),
+    Material(MaterialPreviewData),
     Error(String),
 }
 
@@ -48,6 +65,13 @@ pub fn build_preview_ready(kind: &str, data: &[u8]) -> PreviewReady {
     if looks_like_mesh_kind(&kind_l) || sniff_mesh(data) {
         return match decode_mesh(data) {
             Ok(mesh) => PreviewReady::Mesh(mesh),
+            Err(e) => PreviewReady::Error(e),
+        };
+    }
+
+    if looks_like_skin_kind(&kind_l) || sniff_skin(data) {
+        return match decode_skin(data) {
+            Ok(skin) => PreviewReady::Skin(skin),
             Err(e) => PreviewReady::Error(e),
         };
     }

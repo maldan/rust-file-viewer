@@ -12,6 +12,8 @@ enum View {
     Text,
     Image { w: u32, h: u32, src_w: u32, src_h: u32 },
     Mesh { vertices: usize, triangles: usize },
+    Skin { joints: usize },
+    Material { maps_found: usize, maps_wanted: usize },
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
@@ -65,6 +67,14 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
             vertices: *vertices,
             triangles: *triangles,
         },
+        Preview::Skin { joints } => View::Skin { joints: *joints },
+        Preview::Material {
+            maps_found,
+            maps_wanted,
+        } => View::Material {
+            maps_found: *maps_found,
+            maps_wanted: *maps_wanted,
+        },
     };
 
     match view {
@@ -112,6 +122,37 @@ pub fn draw(ui: &mut Ui, app: &mut App, width: f32, height: f32) {
             let pointer = app.pointer.clone();
             app.mesh_preview.navigate(hovered, rect, &pointer);
             if app.mesh_preview.interacting() {
+                ui.request_repaint();
+            }
+        }
+        View::Skin { joints } => {
+            ui.label(&format!("{joints} joints  ·  RMB orbit · MMB pan · wheel zoom"));
+            let avail = ui.available_size();
+            let size = Vec2::new(avail.x.max(1.0), rest.max(1.0));
+            app.skin_preview.set_viewport(size);
+            let rect = ui.texture(PREVIEW_TEX_SLOT, size);
+            let hovered = ui.rect_hovered(rect);
+            let pointer = app.pointer.clone();
+            app.skin_preview.navigate(hovered, rect, &pointer);
+            if app.skin_preview.interacting() {
+                ui.request_repaint();
+            }
+        }
+        View::Material {
+            maps_found,
+            maps_wanted,
+        } => {
+            ui.label(&format!(
+                "sphere  ·  maps {maps_found}/{maps_wanted}  ·  RMB orbit · MMB pan · wheel zoom"
+            ));
+            let avail = ui.available_size();
+            let size = Vec2::new(avail.x.max(1.0), rest.max(1.0));
+            app.material_preview.set_viewport(size);
+            let rect = ui.texture(PREVIEW_TEX_SLOT, size);
+            let hovered = ui.rect_hovered(rect);
+            let pointer = app.pointer.clone();
+            app.material_preview.navigate(hovered, rect, &pointer);
+            if app.material_preview.interacting() {
                 ui.request_repaint();
             }
         }

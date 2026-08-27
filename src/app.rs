@@ -11,7 +11,10 @@ use mega_file::{FileMeta, WriteFile};
 
 use crate::archive::{self, OpenedArchive};
 use crate::host::{DrawStats, FrameInput, Scene};
-use crate::preview::{self, MeshPreview, Preview, PreviewReady, PREVIEW_TEX_SLOT};
+use crate::preview::{
+    self, looks_like_material_kind, sniff_material, MaterialPreview, MeshPreview, Preview,
+    PreviewReady, SkinPreview, PREVIEW_TEX_SLOT,
+};
 use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct App {
     /// Pending GPU upload for image preview.
     pending_tex: Option<(Vec<u8>, u32, u32)>,
     pub mesh_preview: MeshPreview,
+    pub skin_preview: SkinPreview,
+    pub material_preview: MaterialPreview,
     pub pointer: FrameInput,
     /// Bumped on each selection so stale worker results are ignored.
     preview_job: u64,
@@ -69,6 +74,8 @@ impl App {
             )),
             pending_tex: None,
             mesh_preview: MeshPreview::new(),
+            skin_preview: SkinPreview::new(),
+            material_preview: MaterialPreview::new(),
             pointer: FrameInput::default(),
             preview_job: 0,
             preview_rx: None,
@@ -203,6 +210,8 @@ impl App {
         self.preview_text.clear();
         self.pending_tex = None;
         self.mesh_preview.clear();
+        self.skin_preview.clear();
+        self.material_preview.clear();
     }
 
     pub fn select_file(&mut self, path: &str) {
@@ -219,7 +228,7 @@ impl App {
                 self.selected_meta = Some(meta.clone());
                 self.table_dir = parent_dir(path);
                 match data {
-                    Ok(bytes) => self.start_preview(meta.kind.clone(), bytes),
+                    Ok(bytes) => self.start_preview(path, meta.kind.clone(), bytes),
                     Err(e) => {
                         self.preview_job = self.preview_job.wrapping_add(1);
                         self.preview_rx = None;
@@ -242,18 +251,42 @@ impl App {
         self.select_file(path);
     }
 
-    fn start_preview(&mut self, kind: String, bytes: Vec<u8>) {
+    fn start_preview(&mut self, path: &str, kind: String, bytes: Vec<u8>) {
         self.preview_job = self.preview_job.wrapping_add(1);
         let job = self.preview_job;
         self.preview = Preview::Loading;
         self.preview_text.clear();
         self.pending_tex = None;
         self.mesh_preview.clear();
+        self.skin_preview.clear();
+        self.material_preview.clear();
+
+        let kind_l = kind.to_ascii_lowercase();
+        let is_material = looks_like_material_kind(&kind_l) || sniff_material(&bytes);
+        let tex_raw = if is_material {
+            match preview::decode_material(&bytes) {
+                Ok(file) => self
+                    .archive
+                    .as_ref()
+                    .map(|arch| preview::collect_material_tex_raw(arch, path, &file))
+                    .unwrap_or_default(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
 
         let (tx, rx) = mpsc::channel();
         self.preview_rx = Some(rx);
         thread::spawn(move || {
-            let ready = preview::build_preview_ready(&kind, &bytes);
+            let ready = if is_material {
+                match preview::build_material_ready(&bytes, tex_raw) {
+                    Ok(data) => PreviewReady::Material(data),
+                    Err(e) => PreviewReady::Error(e),
+                }
+            } else {
+                preview::build_preview_ready(&kind, &bytes)
+            };
             let _ = tx.send((job, ready));
         });
     }
@@ -305,6 +338,20 @@ impl App {
                 Preview::Mesh {
                     vertices,
                     triangles,
+                }
+            }
+            PreviewReady::Skin(file) => {
+                let joints = file.inverse_bind.len();
+                self.skin_preview.set_pending(file);
+                Preview::Skin { joints }
+            }
+            PreviewReady::Material(data) => {
+                let maps_found = data.maps_found;
+                let maps_wanted = data.maps_wanted;
+                self.material_preview.set_pending(data);
+                Preview::Material {
+                    maps_found,
+                    maps_wanted,
                 }
             }
             PreviewReady::Error(e) => Preview::Error(e),
@@ -476,6 +523,8 @@ fn guess_kind(path: &Path) -> String {
         "toml" => "application/toml",
         "yaml" | "yml" => "application/yaml",
         "mesh" => "mega-render/mesh",
+        "skin" => "mega-render/skin",
+        "mat" | "material" => "mega-render/material",
         "" => "application/octet-stream",
         other => other,
     }
@@ -499,6 +548,7 @@ impl Scene for App {
     }
 
     fn init(ui: &mut Ui) {
+        ui.set_scale(1.1);
         ui.load_builtin_icons();
     }
 
@@ -510,7 +560,11 @@ impl Scene for App {
         state.poll_dialogs();
         state.poll_preview_job();
         ui::draw(ui, state, viewport);
-        if matches!(state.preview, Preview::Loading) || state.mesh_preview.interacting() {
+        if matches!(state.preview, Preview::Loading)
+            || state.mesh_preview.interacting()
+            || state.skin_preview.interacting()
+            || state.material_preview.interacting()
+        {
             ui.request_repaint();
         }
         false
@@ -533,10 +587,18 @@ impl Scene for App {
         queue: &wgpu::Queue,
         renderer: &mut UiRenderer,
     ) {
-        let active = matches!(state.preview, Preview::Mesh { .. });
+        let mesh_active = matches!(state.preview, Preview::Mesh { .. });
         state
             .mesh_preview
-            .sync_and_render(device, queue, renderer, active);
+            .sync_and_render(device, queue, renderer, mesh_active);
+        let skin_active = matches!(state.preview, Preview::Skin { .. });
+        state
+            .skin_preview
+            .sync_and_render(device, queue, renderer, skin_active);
+        let material_active = matches!(state.preview, Preview::Material { .. });
+        state
+            .material_preview
+            .sync_and_render(device, queue, renderer, material_active);
     }
 
     fn want_quit(state: &Self) -> bool {
